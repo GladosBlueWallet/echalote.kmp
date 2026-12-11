@@ -221,7 +221,7 @@ private val defaultDialerMutex = Mutex()
 private var defaultDialer: ExitDialer? = null
 
 /** One dialer (own Tor connection and guard) per isolation tag; guarded by [defaultDialerMutex]. */
-private val isolatedDialers = HashMap<String, ExitDialer>()
+private val isolatedDialers = HashMap<String, Pair<ExitDialer, Boolean>>()
 
 /** The [ExitDialerOptions.directGuard] value [defaultDialer] was created with. */
 private var defaultDialerDirect = false
@@ -274,7 +274,9 @@ internal suspend fun defaultDialerDirectMode(): Boolean? = defaultDialerMutex.wi
 internal suspend fun setDefaultDirectRelay(enabled: Boolean) {
     val old =
         defaultDialerMutex.withLock {
-            val modeChanged = directRelayEnabled != enabled || (defaultDialer != null && defaultDialerDirect != enabled)
+            val taggedMismatch = isolatedDialers.values.any { it.second != enabled }
+            val modeChanged =
+                directRelayEnabled != enabled || (defaultDialer != null && defaultDialerDirect != enabled) || taggedMismatch
             directRelayEnabled = enabled
             if (!modeChanged) return
             defaultDialer.also { defaultDialer = null }
@@ -285,9 +287,11 @@ internal suspend fun setDefaultDirectRelay(enabled: Boolean) {
 
 internal suspend fun isolatedExitDialer(isolation: String): ExitDialer =
     defaultDialerMutex.withLock {
-        isolatedDialers.getOrPut(isolation) {
-            createExitDialer(ExitDialerOptions(directGuard = directRelayEnabled).apply { stickyGuard = false })
-        }
+        isolatedDialers
+            .getOrPut(isolation) {
+                createExitDialer(ExitDialerOptions(directGuard = directRelayEnabled).apply { stickyGuard = false }) to
+                    directRelayEnabled
+            }.first
     }
 
 /** Disposes the dialer of one isolation tag, or of all tags. */
@@ -295,9 +299,9 @@ internal suspend fun disposeIsolatedDialers(isolation: String? = null) {
     val old =
         defaultDialerMutex.withLock {
             if (isolation == null) {
-                isolatedDialers.values.toList().also { isolatedDialers.clear() }
+                isolatedDialers.values.map { it.first }.also { isolatedDialers.clear() }
             } else {
-                listOfNotNull(isolatedDialers.remove(isolation))
+                listOfNotNull(isolatedDialers.remove(isolation)?.first)
             }
         }
     for (dialer in old) dialer.dispose()
@@ -316,7 +320,7 @@ internal suspend fun forgetDefaultCircuit(
     port: Int,
     isolation: String? = null,
 ) {
-    val dialer = defaultDialerMutex.withLock { if (isolation == null) defaultDialer else isolatedDialers[isolation] }
+    val dialer = defaultDialerMutex.withLock { if (isolation == null) defaultDialer else isolatedDialers[isolation]?.first }
     dialer?.forgetCircuit(host, port)
 }
 

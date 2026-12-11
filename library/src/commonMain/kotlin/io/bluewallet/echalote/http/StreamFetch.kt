@@ -173,8 +173,9 @@ internal suspend fun resetHttpsSessions() {
 
 /**
  * Closes the sessions that [httpsFetch] kept for [isolation] and shuts down that tag's Tor
- * connection. Fetches with the tag afterwards start on a new one. Call it when no fetch with
- * the tag is in flight; one that is still opening fails.
+ * connection. Fetches with the tag afterwards start on a new one. Call it only after fetches
+ * with the tag have settled: a fetch still in flight may be retried on a new connection,
+ * which recreates the tag.
  */
 suspend fun closeHttpsIsolation(isolation: String) {
     val snapshot =

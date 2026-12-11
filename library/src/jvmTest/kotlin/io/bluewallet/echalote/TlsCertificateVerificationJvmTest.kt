@@ -55,6 +55,17 @@ class TlsCertificateVerificationJvmTest {
     }
 
     @Test
+    fun failedIsolatedHandshake_keepsTheUntaggedCachedTicket() {
+        rememberTlsSession(
+            TlsResumption("echalote.test", ByteArray(48), ByteArray(32) { 1 }, ByteArray(0), ems = true, expiresAtMs = Long.MAX_VALUE),
+        )
+        TestTlsServer("selfsigned.p12").use { server ->
+            assertFailsWith<TlsCertificateError> { connect(server, "echalote.test", TlsTrust.WebPkiIsolated) }
+        }
+        assertNotNull(lookupTlsSession("echalote.test"), "a failed isolated handshake must not touch the untagged ticket")
+    }
+
+    @Test
     fun validLeaf_wildcardSan_isAccepted() {
         TestTlsServer("valid.p12").use { server ->
             connect(server, "api.wild.echalote.test").close()

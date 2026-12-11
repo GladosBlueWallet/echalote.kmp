@@ -777,7 +777,7 @@ internal suspend fun wrapTlsWithTrust(
     try {
         withAbortTimeout(TLS_HANDSHAKE_TIMEOUT_MS, abort) { _ -> tls.ready.await() }
     } catch (err: Throwable) {
-        hostName.takeIf { it.isNotEmpty() }?.let { forgetTlsSession(it) }
+        hostName.takeIf { it.isNotEmpty() && trust == TlsTrust.WebPki }?.let { forgetTlsSession(it) }
         tls.close()
         throw err
     }

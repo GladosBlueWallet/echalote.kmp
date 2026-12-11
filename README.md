@@ -50,7 +50,7 @@ val stream = Echalote.dial(
 )
 ```
 
-Fetches normally share one Tor connection and circuit per host. Pass `isolation = "tag"` to `Echalote.fetch` to give a tag its own Tor connection, guard (in direct relay mode) and circuits, shared by nothing else and never resuming TLS sessions. A tag keeps its connection until you call `Echalote.closeIsolation("tag")` (do it once no fetch with that tag is in flight); the next fetch with the tag starts on a new one.
+Fetches normally share one Tor connection and circuit per host. Pass `isolation = "tag"` to `Echalote.fetch` to give a tag its own Tor connection, guard (in direct relay mode) and circuits, shared by nothing else and never resuming TLS sessions. A tag keeps its connection until you call `Echalote.closeIsolation("tag")` (close it only after fetches with that tag have settled: a fetch still in flight may be retried on a new connection, which recreates the tag); the next fetch with the tag starts on a new one.
 
 Directory consensus/microdescriptors are fetched over **clearnet HTTP** (same as the original). The Tor link TLS to the guard runs in userspace over meek (`TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384`, no root CA check; the leaf certificate DER is used for CERTS `sign_to_tls`).
 
