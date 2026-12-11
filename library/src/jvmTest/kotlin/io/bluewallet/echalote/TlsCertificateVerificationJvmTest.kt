@@ -70,6 +70,22 @@ class TlsCertificateVerificationJvmTest {
     }
 
     @Test
+    fun isolatedTrust_stillVerifiesAndNeverCachesASession() {
+        TestTlsServer("selfsigned.p12").use { server ->
+            assertFailsWith<TlsCertificateError> { connect(server, "echalote.test", TlsTrust.WebPkiIsolated) }
+        }
+        TestTlsServer("valid.p12").use { server ->
+            val tls = connect(server, "echalote.test", TlsTrust.WebPkiIsolated)
+            try {
+                assertTrue(runBlocking { httpGetOver(tls, "echalote.test") }.startsWith("HTTP/1.1 200"))
+            } finally {
+                tls.close()
+            }
+            assertNull(lookupTlsSession("echalote.test"))
+        }
+    }
+
+    @Test
     fun selfSigned_isRejected() {
         TestTlsServer("selfsigned.p12").use { server ->
             assertFailsWith<TlsCertificateError> { connect(server, "echalote.test") }

@@ -17,7 +17,7 @@
     <ID>CyclomaticComplexMethod:Http.android.kt$private fun CancelHook.httpsUrlConnection( method: String, url: String, headers: Map&lt;String, String&gt;, body: ByteArray, timeoutMs: Long, decompress: Boolean, onDownload: ((Int, Int?) -&gt; Unit)?, ): HttpResponse</ID>
     <ID>CyclomaticComplexMethod:Http1.kt$fun readHttp1Raw( maxBody: Int = MAX_HTTP1_BODY, onDownload: ((received: Int, total: Int?) -&gt; Unit)? = null, read: () -&gt; ByteArray?, ): ByteArray</ID>
     <ID>CyclomaticComplexMethod:InflateKt.kt$InflateKt$fun inflateGzipOrNull(input: ByteArray): ByteArray?</ID>
-    <ID>CyclomaticComplexMethod:StreamFetch.kt$@Suppress("LongParameterList") suspend fun httpsFetch( url: String, abort: Abort? = null, method: String = "GET", headers: Map&lt;String, String&gt; = emptyMap(), body: ByteArray = ByteArray(0), onProgress: FetchProgressListener? = null, ): StreamResponse</ID>
+    <ID>CyclomaticComplexMethod:StreamFetch.kt$@Suppress("LongParameterList") suspend fun httpsFetch( url: String, abort: Abort? = null, method: String = "GET", headers: Map&lt;String, String&gt; = emptyMap(), body: ByteArray = ByteArray(0), isolation: String? = null, onProgress: FetchProgressListener? = null, ): StreamResponse</ID>
     <ID>CyclomaticComplexMethod:StreamFetch.kt$HttpByteReader$private fun finishResponse( status: Int, statusText: String, statusLine: String, responseHeaders: Map&lt;String, String&gt;, bodyBytes: ByteArray, ): StreamResponse</ID>
     <ID>CyclomaticComplexMethod:StreamFetch.kt$StreamResponse$fun jsonObject(): Map&lt;String, String&gt;</ID>
     <ID>EmptyFunctionBlock:Aes.kt$AesWasm${}</ID>
@@ -40,7 +40,7 @@
     <ID>LongMethod:Hash.kt$Sha256$fun hash(data: ByteArray): ByteArray</ID>
     <ID>LongMethod:Hash.kt$Sha512$fun hash( data: ByteArray, bits384: Boolean = false, ): ByteArray</ID>
     <ID>LongParameterList:ConsensusTrust.kt$( consensus: Consensus, certs: Collection&lt;AuthorityKeyCert&gt;, pinned: Set&lt;String&gt;, now: Long, certsPrechecked: Boolean = false, stopAfter: Int = Int.MAX_VALUE, checkpoint: () -&gt; Unit = {}, )</ID>
-    <ID>LongParameterList:Directory.kt$Echalote$( url: String, abort: Abort? = null, method: String = "GET", headers: Map&lt;String, String&gt; = emptyMap(), body: ByteArray = ByteArray(0), onProgress: FetchProgressListener? = null, )</ID>
+    <ID>LongParameterList:Directory.kt$Echalote$( url: String, abort: Abort? = null, method: String = "GET", headers: Map&lt;String, String&gt; = emptyMap(), body: ByteArray = ByteArray(0), isolation: String? = null, onProgress: FetchProgressListener? = null, )</ID>
     <ID>LongParameterList:Http.android.kt$( method: String, url: String, headers: Map&lt;String, String&gt;, body: ByteArray, timeoutMs: Long, decompress: Boolean, onDownload: ((Int, Int?) -&gt; Unit)?, )</ID>
     <ID>LongParameterList:Http.android.kt$( method: String, url: String, headers: Map&lt;String, String&gt;, body: ByteArray, timeoutMs: Long, onDownload: ((Int, Int?) -&gt; Unit)?, )</ID>
     <ID>LongParameterList:Http.ios.kt$( method: String, url: String, headers: Map&lt;String, String&gt;, body: ByteArray, timeoutMs: Long, onDownload: ((Int, Int?) -&gt; Unit)?, )</ID>
@@ -77,7 +77,7 @@
     <ID>ReturnCount:P256.kt$P256$fun double(p: Point): Point</ID>
     <ID>ReturnCount:Rsa.kt$BigNat$fun compare(other: BigNat): Int</ID>
     <ID>ReturnCount:Rsa.kt$RsaPublicKey$fun verifyPkcs1v15Unprefixed( hashed: Memory, signature: Memory, ): Boolean</ID>
-    <ID>ReturnCount:StreamFetch.kt$private suspend fun obtainHttpsSession( key: Pair&lt;String, Int&gt;, host: String, port: Int, abort: Abort?, ): HttpsSession</ID>
+    <ID>ReturnCount:StreamFetch.kt$private suspend fun obtainHttpsSession( key: SessionKey, host: String, port: Int, abort: Abort?, ): HttpsSession</ID>
     <ID>ReturnCount:StreamFetchTest.kt$StreamFetchTest.MockDuplex$override suspend fun read(n: Int): ByteArray</ID>
     <ID>ReturnCount:TlsClientHelloTest.kt$TlsClientHelloTest$private fun indexOfBytes( haystack: ByteArray, needle: ByteArray, ): Int</ID>
     <ID>SpreadOperator:Cells.kt$(*links.toTypedArray())</ID>

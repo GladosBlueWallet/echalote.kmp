@@ -137,4 +137,18 @@ class DirectRelaySwitchTest {
             assertDisposed(dialer)
             assertNull(defaultDialerDirectMode())
         }
+
+    @Test
+    fun isolationTagGetsItsOwnDialerAndResetsDisposeIt() =
+        runTest {
+            val a = isolatedExitDialer("a")
+            val b = isolatedExitDialer("b")
+            assertSame(a, isolatedExitDialer("a"))
+            assertNotSame(a, b)
+            assertNotSame(a, defaultExitDialer())
+            closeHttpsIsolation("a")
+            assertDisposed(a)
+            Echalote.resetConnections()
+            assertDisposed(b)
+        }
 }

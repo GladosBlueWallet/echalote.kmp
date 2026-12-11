@@ -160,6 +160,9 @@ data class ExitDialerOptions(
     val directHandshakeTimeoutMs: Long = 15_000,
 ) {
     internal var hooks: ExitDialerHooks = ExitDialerHooks()
+
+    /** False: pick a fresh guard each time and leave the saved one alone (isolated dialers). */
+    internal var stickyGuard: Boolean = true
 }
 
 internal class ExitDialerHooks(
@@ -216,6 +219,9 @@ internal fun randomIndex(size: Int): Int {
 
 private val defaultDialerMutex = Mutex()
 private var defaultDialer: ExitDialer? = null
+
+/** One dialer (own Tor connection and guard) per isolation tag; guarded by [defaultDialerMutex]. */
+private val isolatedDialers = HashMap<String, ExitDialer>()
 
 /** The [ExitDialerOptions.directGuard] value [defaultDialer] was created with. */
 private var defaultDialerDirect = false
@@ -277,6 +283,26 @@ internal suspend fun setDefaultDirectRelay(enabled: Boolean) {
     old?.dispose()
 }
 
+internal suspend fun isolatedExitDialer(isolation: String): ExitDialer =
+    defaultDialerMutex.withLock {
+        isolatedDialers.getOrPut(isolation) {
+            createExitDialer(ExitDialerOptions(directGuard = directRelayEnabled).apply { stickyGuard = false })
+        }
+    }
+
+/** Disposes the dialer of one isolation tag, or of all tags. */
+internal suspend fun disposeIsolatedDialers(isolation: String? = null) {
+    val old =
+        defaultDialerMutex.withLock {
+            if (isolation == null) {
+                isolatedDialers.values.toList().also { isolatedDialers.clear() }
+            } else {
+                listOfNotNull(isolatedDialers.remove(isolation))
+            }
+        }
+    for (dialer in old) dialer.dispose()
+}
+
 internal suspend fun resetDefaultExitDialer() {
     resetHttpsSessions()
     defaultDialerMutex.withLock {
@@ -288,8 +314,10 @@ internal suspend fun resetDefaultExitDialer() {
 internal suspend fun forgetDefaultCircuit(
     host: String,
     port: Int,
+    isolation: String? = null,
 ) {
-    defaultDialerMutex.withLock { defaultDialer }?.forgetCircuit(host, port)
+    val dialer = defaultDialerMutex.withLock { if (isolation == null) defaultDialer else isolatedDialers[isolation] }
+    dialer?.forgetCircuit(host, port)
 }
 
 interface ExitDialer {
@@ -757,7 +785,7 @@ fun createExitDialer(options: ExitDialerOptions = ExitDialerOptions()): ExitDial
     /** Direct ORPort bootstrap; false when the platform has no sockets. Throws on failure. */
     suspend fun bootDirect(signal: Abort): Boolean {
         val consensus = timed("tor", "direct-consensus") { fetchMicrodescConsensus(signal, engine = engine) }
-        val guard = pickDirectGuard(consensus)
+        val guard = pickDirectGuard(consensus, options.stickyGuard)
         val socket =
             timed("tor", "direct-connect", { "guard=${guard.nickname} addr=${guard.hostname}:${guard.orport}" }) {
                 withAbortTimeout(options.directConnectTimeoutMs, signal) {
@@ -789,7 +817,7 @@ fun createExitDialer(options: ExitDialerOptions = ExitDialerOptions()): ExitDial
             }
             if (directSocket === socket) directSocket = null
             // Pick another guard next time rather than retrying a dead one forever.
-            forgetDirectGuard()
+            if (options.stickyGuard) forgetDirectGuard()
             throw err
         }
     }
@@ -1169,13 +1197,19 @@ internal fun isDirectGuardCandidate(head: MicrodescHead): Boolean {
 /**
  * The guard for direct mode: the one saved earlier if the consensus still lists it as a
  * guard, else a bandwidth-weighted pick that is then saved, so one device keeps using the
- * same entry relay (as Tor itself does) instead of meeting a new one every launch.
+ * same entry relay (as Tor itself does) instead of meeting a new one every launch. With
+ * [sticky] false it always picks anew and leaves the saved guard alone.
  */
-internal suspend fun pickDirectGuard(consensus: Consensus): MicrodescHead {
+internal suspend fun pickDirectGuard(
+    consensus: Consensus,
+    sticky: Boolean = true,
+): MicrodescHead {
     val pool = consensus.microdescs.filter(::isDirectGuardCandidate)
     if (pool.isEmpty()) throw Exception("tor consensus has no usable guards")
-    val saved = runCatching { torDirCache.read(DIRECT_GUARD_KEY)?.decodeToString() }.getOrNull()
-    pool.firstOrNull { it.identity == saved }?.let { return it }
+    if (sticky) {
+        val saved = runCatching { torDirCache.read(DIRECT_GUARD_KEY)?.decodeToString() }.getOrNull()
+        pool.firstOrNull { it.identity == saved }?.let { return it }
+    }
     val weights = pool.map { (it.bandwidth["Bandwidth"]?.toLongOrNull() ?: 0L).coerceAtLeast(1L) }
     val total = weights.sum()
     var r = (randomIndex(Int.MAX_VALUE).toLong() * total) / Int.MAX_VALUE
@@ -1187,7 +1221,7 @@ internal suspend fun pickDirectGuard(consensus: Consensus): MicrodescHead {
         }
         r -= w
     }
-    runCatching { torDirCache.write(DIRECT_GUARD_KEY, pick.identity.encodeToByteArray()) }
+    if (sticky) runCatching { torDirCache.write(DIRECT_GUARD_KEY, pick.identity.encodeToByteArray()) }
     return pick
 }
 
@@ -1376,8 +1410,12 @@ object Echalote {
         method: String = "GET",
         headers: Map<String, String> = emptyMap(),
         body: ByteArray = ByteArray(0),
+        isolation: String? = null,
         onProgress: FetchProgressListener? = null,
-    ) = io.bluewallet.echalote.httpsFetch(url, abort, method, headers, body, onProgress)
+    ) = io.bluewallet.echalote.httpsFetch(url, abort, method, headers, body, isolation, onProgress)
+
+    /** See [io.bluewallet.echalote.closeHttpsIsolation]. */
+    suspend fun closeIsolation(isolation: String) = io.bluewallet.echalote.closeHttpsIsolation(isolation)
 
     /** See [io.bluewallet.echalote.warmUpHttps]: pre-opens Tor, the exit circuit and TLS for [url]. */
     suspend fun warmUp(

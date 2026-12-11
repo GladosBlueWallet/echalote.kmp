@@ -101,6 +101,17 @@ class DirectGuardTest {
         }
 
     @Test
+    fun nonStickyPickIgnoresAndKeepsTheSavedGuard() =
+        runTest {
+            val cache = MemCache()
+            torDirCache = cache
+            cache.files[DIRECT_GUARD_KEY] = "b".encodeToByteArray()
+            val c = Consensus(microdescs = listOf(head("a", bw = "1000000000000"), head("b", bw = "1")))
+            assertEquals("a", pickDirectGuard(c, sticky = false).identity)
+            assertEquals("b", cache.files[DIRECT_GUARD_KEY]?.decodeToString())
+        }
+
+    @Test
     fun noGuardsFails() =
         runTest {
             torDirCache = MemCache()

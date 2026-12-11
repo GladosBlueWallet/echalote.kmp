@@ -371,7 +371,7 @@ private class TlsHandshake(
     ): TlsSession {
         val auth = readFullServerAuth(first)
         verifyServerKeyExchange(auth, hello)
-        if (trust == TlsTrust.WebPki) {
+        if (trust != TlsTrust.TorLink) {
             val started = TimeSource.Monotonic.markNow()
             try {
                 verifyWebPkiChain(auth.chain, hostName)
@@ -766,7 +766,7 @@ private fun u16(v: Int): ByteArray {
     return b
 }
 
-/** Library-internal [wrapTls] that may select [TlsTrust.TorLink] (tests and the Tor OR link only). */
+/** Library-internal [wrapTls] that may select [TlsTrust.TorLink] (Tor OR link, tests) or [TlsTrust.WebPkiIsolated] (isolated fetches). */
 internal suspend fun wrapTlsWithTrust(
     transport: ByteDuplex,
     hostName: String,
