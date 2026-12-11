@@ -132,9 +132,12 @@ internal class HttpStreamException(
 
 internal var httpsSessionFactory: (suspend (String, Int, Abort?) -> HttpsSession)? = null
 
+/** (host, port, isolation tag); a null tag is the shared default. */
+private typealias SessionKey = Triple<String, Int, String?>
+
 private val httpsLock = Mutex()
-private val httpsSessions = LinkedHashMap<Pair<String, Int>, HttpsSession>()
-private val httpsOpening = HashMap<Pair<String, Int>, CompletableDeferred<HttpsSession>>()
+private val httpsSessions = LinkedHashMap<SessionKey, HttpsSession>()
+private val httpsOpening = HashMap<SessionKey, CompletableDeferred<HttpsSession>>()
 
 /**
  * Opens the kept-alive HTTPS session [httpsFetch] would use for [url] (Tor bootstrap, exit
@@ -147,7 +150,7 @@ suspend fun warmUpHttps(
 ) {
     val parsed = parseUrl(url)
     timed("tor", "warm-up", { "host=${parsed.host}" }) {
-        obtainHttpsSession(parsed.host.lowercase() to parsed.port, parsed.host, parsed.port, abort)
+        obtainHttpsSession(Triple(parsed.host.lowercase(), parsed.port, null), parsed.host, parsed.port, abort)
     }
 }
 
@@ -165,6 +168,25 @@ internal suspend fun resetHttpsSessions() {
         } catch (_: Throwable) {
         }
     }
+    disposeIsolatedDialers()
+}
+
+/**
+ * Closes the sessions that [httpsFetch] kept for [isolation] and shuts down that tag's Tor
+ * connection. Fetches with the tag afterwards start on a new one. Call it only after fetches
+ * with the tag have settled: a fetch still in flight may be retried on a new connection,
+ * which recreates the tag.
+ */
+suspend fun closeHttpsIsolation(isolation: String) {
+    val snapshot =
+        httpsLock.withLock {
+            httpsOpening.keys.removeAll { it.third == isolation }
+            val tagged = httpsSessions.filterKeys { it.third == isolation }
+            httpsSessions.keys.removeAll(tagged.keys)
+            tagged.values
+        }
+    for (session in snapshot) runCatching { session.close() }
+    disposeIsolatedDialers(isolation)
 }
 
 @Suppress("LongParameterList")
@@ -174,13 +196,14 @@ suspend fun httpsFetch(
     method: String = "GET",
     headers: Map<String, String> = emptyMap(),
     body: ByteArray = ByteArray(0),
+    isolation: String? = null,
     onProgress: FetchProgressListener? = null,
 ): StreamResponse {
     val reporter = FetchProgressReporter(onProgress)
     return withContext(FetchProgressContext(reporter)) {
         reporter.report(FetchStage.STARTING)
         val parsed = parseUrl(url)
-        val key = parsed.host.lowercase() to parsed.port
+        val key = Triple(parsed.host.lowercase(), parsed.port, isolation)
         var retried = false
         var staleRetried = false
         var last: Throwable? = null
@@ -225,7 +248,7 @@ suspend fun httpsFetch(
                 println("echalote.fetch ${parsed.host}:${parsed.port} stale session, reopening: ${last?.message}")
                 continue
             }
-            forgetDefaultCircuit(parsed.host, parsed.port)
+            forgetDefaultCircuit(parsed.host, parsed.port, isolation)
             if (retried) break
             retried = true
         }
@@ -236,7 +259,7 @@ suspend fun httpsFetch(
 private fun keepsAlive(res: StreamResponse): Boolean = res.persistent
 
 private suspend fun keptAlive(
-    key: Pair<String, Int>,
+    key: SessionKey,
     result: Result<StreamResponse>,
 ): StreamResponse? {
     val res = result.getOrNull() ?: return null
@@ -245,7 +268,7 @@ private suspend fun keptAlive(
 }
 
 private suspend fun obtainHttpsSession(
-    key: Pair<String, Int>,
+    key: SessionKey,
     host: String,
     port: Int,
     abort: Abort?,
@@ -272,23 +295,35 @@ private suspend fun obtainHttpsSession(
         }
     }
     println("echalote.fetch $host:$port reuse=false")
+    val factory = httpsSessionFactory
     val opened =
         try {
-            (httpsSessionFactory ?: ::openDefaultHttpsSession).invoke(host, port, abort)
+            if (factory != null) factory(host, port, abort) else openDefaultHttpsSession(host, port, abort, key.third)
         } catch (err: Throwable) {
             httpsLock.withLock { if (httpsOpening[key] === pending) httpsOpening.remove(key) }
             pending.completeExceptionally(err)
             throw err
         }
-    httpsLock.withLock {
-        if (httpsOpening[key] === pending) httpsOpening.remove(key)
-        httpsSessions[key] = opened
+    val kept =
+        httpsLock.withLock {
+            (httpsOpening[key] === pending).also {
+                if (it) {
+                    httpsOpening.remove(key)
+                    httpsSessions[key] = opened
+                }
+            }
+        }
+    if (!kept) {
+        opened.close()
+        val message = "isolation closed while opening"
+        pending.completeExceptionally(IllegalStateException(message))
+        error(message)
     }
     pending.complete(opened)
     return opened
 }
 
-private suspend fun evictHttpsSession(key: Pair<String, Int>) {
+private suspend fun evictHttpsSession(key: SessionKey) {
     val session = httpsLock.withLock { httpsSessions.remove(key) } ?: return
     try {
         session.close()
@@ -300,22 +335,24 @@ private suspend fun openDefaultHttpsSession(
     host: String,
     port: Int,
     abort: Abort?,
+    isolation: String?,
 ): HttpsSession {
     // Optimistic open: the ClientHello rides with RELAY_BEGIN, saving a round trip. An exit that
     // refuses the stream now shows up as a TLS failure, so retry once on a fresh circuit, which
     // is what dial() does itself when it waits for RELAY_CONNECTED.
+    val trust = if (isolation == null) TlsTrust.WebPki else TlsTrust.WebPkiIsolated
     var attempt = 0
     while (true) {
         attempt++
-        val tcp = defaultExitDialer().dialOptimistic(host, port, abort)
+        val tcp = (if (isolation == null) defaultExitDialer() else isolatedExitDialer(isolation)).dialOptimistic(host, port, abort)
         val tls =
-            runCatching { timed("tor", "tls-exit", { "host=$host attempt=$attempt" }) { wrapTls(tcp.outer, host, abort) } }
+            runCatching { timed("tor", "tls-exit", { "host=$host attempt=$attempt" }) { wrapTlsWithTrust(tcp.outer, host, abort, trust) } }
                 .getOrElse { err ->
                     try {
                         tcp.close()
                     } catch (_: Throwable) {
                     }
-                    forgetDefaultCircuit(host, port)
+                    forgetDefaultCircuit(host, port, isolation)
                     if (attempt >= 2 || err is CoroutineCancellation || abort?.aborted == true) throw err
                     println("echalote.open-fail $host:$port optimistic ${err.message}")
                     null

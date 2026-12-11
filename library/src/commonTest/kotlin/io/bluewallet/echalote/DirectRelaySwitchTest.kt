@@ -108,6 +108,15 @@ class DirectRelaySwitchTest {
         }
 
     @Test
+    fun setDirectRelayAfterPropertySetterAlsoDropsTaggedDialersOfTheOldMode() =
+        runTest {
+            val tagged = isolatedExitDialer("t")
+            Echalote.directRelay = true
+            Echalote.setDirectRelay(true)
+            assertNotSame(tagged, isolatedExitDialer("t"), "tagged dialer of the old mode must be replaced")
+        }
+
+    @Test
     fun switchClosesKeptAliveHttpsSessions() =
         runTest {
             val stream = FakeStream()
@@ -136,5 +145,19 @@ class DirectRelaySwitchTest {
             assertTrue(stream.closed)
             assertDisposed(dialer)
             assertNull(defaultDialerDirectMode())
+        }
+
+    @Test
+    fun isolationTagGetsItsOwnDialerAndResetsDisposeIt() =
+        runTest {
+            val a = isolatedExitDialer("a")
+            val b = isolatedExitDialer("b")
+            assertSame(a, isolatedExitDialer("a"))
+            assertNotSame(a, b)
+            assertNotSame(a, defaultExitDialer())
+            closeHttpsIsolation("a")
+            assertDisposed(a)
+            Echalote.resetConnections()
+            assertDisposed(b)
         }
 }

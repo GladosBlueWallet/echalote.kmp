@@ -7,7 +7,8 @@ import kotlin.concurrent.Volatile
  * How a TLS connection authenticates the server certificate.
  *
  * Internal on purpose: the public API ([wrapTls], [Echalote.wrapTls], [httpsFetch]) always
- * uses [WebPki]. Only echalote's own Tor OR link may select [TorLink].
+ * verifies with [WebPki] rules ([httpsFetch] with an isolation tag uses [WebPkiIsolated]). Only
+ * echalote's own Tor OR link may select [TorLink].
  */
 internal enum class TlsTrust {
     /**
@@ -22,6 +23,12 @@ internal enum class TlsTrust {
      * the relay's signed CERTS cell (`sign_to_tls`). Never use for ordinary HTTPS.
      */
     TorLink,
+
+    /**
+     * [WebPki] verification, but the session is never resumed or cached, so no ticket links
+     * this connection to another one to the same host. Used for isolated fetches.
+     */
+    WebPkiIsolated,
 }
 
 /**

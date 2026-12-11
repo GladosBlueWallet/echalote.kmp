@@ -55,6 +55,17 @@ class TlsCertificateVerificationJvmTest {
     }
 
     @Test
+    fun failedIsolatedHandshake_keepsTheUntaggedCachedTicket() {
+        rememberTlsSession(
+            TlsResumption("echalote.test", ByteArray(48), ByteArray(32) { 1 }, ByteArray(0), ems = true, expiresAtMs = Long.MAX_VALUE),
+        )
+        TestTlsServer("selfsigned.p12").use { server ->
+            assertFailsWith<TlsCertificateError> { connect(server, "echalote.test", TlsTrust.WebPkiIsolated) }
+        }
+        assertNotNull(lookupTlsSession("echalote.test"), "a failed isolated handshake must not touch the untagged ticket")
+    }
+
+    @Test
     fun validLeaf_wildcardSan_isAccepted() {
         TestTlsServer("valid.p12").use { server ->
             connect(server, "api.wild.echalote.test").close()
@@ -66,6 +77,22 @@ class TlsCertificateVerificationJvmTest {
         setTlsTrustAnchorsForTesting(null)
         TestTlsServer("valid.p12").use { server ->
             assertFailsWith<TlsCertificateError> { connect(server, "echalote.test") }
+        }
+    }
+
+    @Test
+    fun isolatedTrust_stillVerifiesAndNeverCachesASession() {
+        TestTlsServer("selfsigned.p12").use { server ->
+            assertFailsWith<TlsCertificateError> { connect(server, "echalote.test", TlsTrust.WebPkiIsolated) }
+        }
+        TestTlsServer("valid.p12").use { server ->
+            val tls = connect(server, "echalote.test", TlsTrust.WebPkiIsolated)
+            try {
+                assertTrue(runBlocking { httpGetOver(tls, "echalote.test") }.startsWith("HTTP/1.1 200"))
+            } finally {
+                tls.close()
+            }
+            assertNull(lookupTlsSession("echalote.test"))
         }
     }
 

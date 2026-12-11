@@ -390,6 +390,31 @@ class TlsCertificateTest {
         }
 
     @Test
+    fun isolated_neverOffersCachedSession() =
+        runTest {
+            resetTlsSessionCache()
+            val ticket = "cached-ticket-for-isolated".encodeToByteArray()
+            rememberTlsSession(
+                TlsResumption(
+                    host = "relay.example",
+                    master = ByteArray(48) { 1 },
+                    sessionId = ByteArray(0),
+                    ticket = ticket,
+                    ems = true,
+                    expiresAtMs = Long.MAX_VALUE,
+                ),
+            )
+            val tls = TlsClientDuplex("relay.example", trust = TlsTrust.WebPkiIsolated)
+            try {
+                val rec = tls.inner.read(16 * 1024)
+                assertFalse(containsBytes(rec, ticket), "an isolated connection must not resume a cached session")
+            } finally {
+                tls.close()
+                resetTlsSessionCache()
+            }
+        }
+
+    @Test
     fun changingTrustAnchors_dropsCachedSessions() {
         rememberTlsSession(
             TlsResumption(

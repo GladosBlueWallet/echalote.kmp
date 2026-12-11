@@ -5,6 +5,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class HttpsFetchTest {
@@ -236,6 +237,61 @@ class HttpsFetchTest {
                 warmUpHttps("https://api.example.com/")
                 assertEquals(200, httpsFetch("https://api.example.com/").status)
                 assertEquals(2, opens)
+            } finally {
+                resetHttpsSessions()
+                httpsSessionFactory = null
+            }
+        }
+
+    @Test
+    fun isolationTagsGetTheirOwnSessions() =
+        runTest {
+            val payload = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\nok".encodeToByteArray()
+            val streams = ArrayList<ScriptedDuplex>()
+            httpsSessionFactory = { _, _, _ ->
+                val stream = ScriptedDuplex(listOf(payload, payload))
+                streams += stream
+                HttpsSession(stream) { stream.close() }
+            }
+            try {
+                resetHttpsSessions()
+                val url = "https://check.torproject.org/api/ip"
+                httpsFetch(url, isolation = "a")
+                httpsFetch(url, isolation = "a")
+                assertEquals(1, streams.size, "the same tag reuses its session")
+                httpsFetch(url, isolation = "b")
+                httpsFetch(url)
+                assertEquals(3, streams.size, "another tag and no tag each open their own")
+                closeHttpsIsolation("a")
+                assertTrue(streams[0].closed)
+                assertFalse(streams[1].closed)
+                httpsFetch(url, isolation = "a")
+                assertEquals(4, streams.size, "a closed tag opens anew")
+            } finally {
+                resetHttpsSessions()
+                httpsSessionFactory = null
+            }
+        }
+
+    @Test
+    fun sessionOpenedAfterItsTagWasClosedIsClosedNotCached() =
+        runTest {
+            val stream = ScriptedDuplex(emptyList())
+            val opening = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            httpsSessionFactory = { _, _, _ ->
+                opening.complete(Unit)
+                release.await()
+                HttpsSession(stream) { stream.close() }
+            }
+            try {
+                resetHttpsSessions()
+                val fetch = async { runCatching { httpsFetch("https://check.torproject.org/api/ip", isolation = "a") } }
+                opening.await()
+                closeHttpsIsolation("a")
+                release.complete(Unit)
+                assertTrue(fetch.await().exceptionOrNull() is IllegalStateException)
+                assertTrue(stream.closed)
             } finally {
                 resetHttpsSessions()
                 httpsSessionFactory = null
