@@ -1363,7 +1363,8 @@ object Echalote {
      * Turns direct relay mode on or off and applies it immediately: if the mode in use changes,
      * the current Tor connection and kept-alive HTTPS sessions are closed, so the next request
      * reconnects the new way (in-flight requests are retried on a fresh connection). Calling it
-     * with the current mode does nothing.
+     * with the current mode does nothing, unless a live dialer (tagged ones included) was built
+     * for the other route; then it still tears the connections down.
      */
     suspend fun setDirectRelay(enabled: Boolean) = setDefaultDirectRelay(enabled)
 
