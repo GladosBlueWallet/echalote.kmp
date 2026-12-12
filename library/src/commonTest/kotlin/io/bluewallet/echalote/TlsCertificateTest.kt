@@ -244,6 +244,7 @@ class TlsCertificateTest {
         version: Int = 0x0303,
         sid: ByteArray = ByteArray(32) { 7 },
         compression: Int = 0,
+        suite: Int = TLS_ECDHE_RSA_AES256_GCM_SHA384,
     ): ByteArray {
         val b = ArrayList<Byte>()
         b += (version ushr 8).toByte()
@@ -251,8 +252,8 @@ class TlsCertificateTest {
         repeat(32) { b += 1 }
         b += sid.size.toByte()
         sid.forEach { b += it }
-        b += (TLS_ECDHE_RSA_AES256_GCM_SHA384 ushr 8).toByte()
-        b += TLS_ECDHE_RSA_AES256_GCM_SHA384.toByte()
+        b += (suite ushr 8).toByte()
+        b += suite.toByte()
         b += compression.toByte()
         return b.toByteArray()
     }
@@ -310,6 +311,82 @@ class TlsCertificateTest {
         }
 
     @Test
+    fun serverHello_acceptsTheEcdsaSuiteOnlyWhenOffered() {
+        val ecdsa = TLS_ECDHE_ECDSA_AES256_GCM_SHA384
+        assertEquals(TLS_ECDHE_RSA_AES256_GCM_SHA384, parseServerHello(serverHello(), ecdsaOffered = false).suite)
+        assertEquals(ecdsa, parseServerHello(serverHello(suite = ecdsa), ecdsaOffered = true).suite)
+        assertFails { parseServerHello(serverHello(suite = ecdsa), ecdsaOffered = false) } // TorLink never offers it
+        assertFails { parseServerHello(serverHello(suite = 0xC02B), ecdsaOffered = true) }
+    }
+
+    // --- ServerKeyExchange signature type vs. cipher suite and key ----------------------
+
+    private fun ske(
+        sigHash: Int,
+        sigId: Int,
+        signature: ByteArray = byteArrayOf(9, 9),
+    ): ByteArray {
+        val point = ByteArray(65).also { it[0] = 4 }
+        val sigHeader = byteArrayOf(sigHash.toByte(), sigId.toByte(), 0, signature.size.toByte())
+        return concatBytes(byteArrayOf(3, 0, 0x17, 65), point, sigHeader, signature)
+    }
+
+    /** The alert record the client sends for a server flight with [suite], [leaf] and [ske]. */
+    private suspend fun skeAlert(
+        suite: Int,
+        leaf: ByteArray,
+        ske: ByteArray,
+    ): ByteArray {
+        val flight =
+            concatBytes(
+                handshake(2, serverHello(suite = suite)),
+                handshake(11, certMessage(leaf)),
+                handshake(12, ske),
+                handshake(14, ByteArray(0)),
+            )
+        val (error, sent) = rejectedFlight(flight)
+        assertTrue(error is TlsCertificateError, "got $error")
+        return sent
+    }
+
+    private fun alert(description: Int) = byteArrayOf(21, 3, 3, 0, 2, 2, description.toByte())
+
+    private val medusaLeaf get() = readTestFixture("medusa/leaf.der")
+
+    @Test
+    fun ecdsaSignature_withTheRsaSuite_isIllegalParameter() =
+        runTest {
+            assertContentEquals(alert(47), skeAlert(TLS_ECDHE_RSA_AES256_GCM_SHA384, TlsTestCerts.VALID_LEAF, ske(4, 3)))
+        }
+
+    @Test
+    fun rsaSignature_withTheEcdsaSuite_isIllegalParameter() =
+        runTest {
+            assertContentEquals(alert(47), skeAlert(TLS_ECDHE_ECDSA_AES256_GCM_SHA384, medusaLeaf, ske(4, 1)))
+        }
+
+    @Test
+    fun ecdsaSignature_withAnUnofferedHash_isIllegalParameter() =
+        runTest {
+            assertContentEquals(alert(47), skeAlert(TLS_ECDHE_ECDSA_AES256_GCM_SHA384, medusaLeaf, ske(2, 3))) // SHA-1
+            assertContentEquals(alert(47), skeAlert(TLS_ECDHE_ECDSA_AES256_GCM_SHA384, medusaLeaf, ske(6, 3))) // SHA-512
+        }
+
+    @Test
+    fun ecdsaSuite_withAnRsaLeaf_isBadCertificate() =
+        runTest {
+            assertContentEquals(alert(42), skeAlert(TLS_ECDHE_ECDSA_AES256_GCM_SHA384, TlsTestCerts.VALID_LEAF, ske(4, 3)))
+        }
+
+    @Test
+    fun wrongEcdsaSignature_isDecryptError_orBadCertificateWithoutEcdsa() =
+        runTest {
+            val rIsOneSIsOne = hexToBytes("3006020101020101")
+            val sent = skeAlert(TLS_ECDHE_ECDSA_AES256_GCM_SHA384, medusaLeaf, ske(4, 3, rIsOneSIsOne))
+            assertContentEquals(alert(if (platformHasEcdsa) 51 else 42), sent)
+        }
+
+    @Test
     fun malformedServerHello_sendsDecodeErrorAlert() =
         runTest {
             val (error, sent) = rejectedFlight(handshake(2, serverHello(version = 0x0301)))
@@ -328,18 +405,18 @@ class TlsCertificateTest {
 
     @Test
     fun serverHello_requiresTls12() {
-        assertEquals(32, parseServerHello(serverHello()).sessionId.size)
-        assertFails { parseServerHello(serverHello(version = 0x0301)) }
-        assertFails { parseServerHello(serverHello(version = 0x0302)) }
-        assertFails { parseServerHello(serverHello(version = 0x0304)) }
+        assertEquals(32, parseServerHello(serverHello(), ecdsaOffered = true).sessionId.size)
+        assertFails { parseServerHello(serverHello(version = 0x0301), ecdsaOffered = true) }
+        assertFails { parseServerHello(serverHello(version = 0x0302), ecdsaOffered = true) }
+        assertFails { parseServerHello(serverHello(version = 0x0304), ecdsaOffered = true) }
     }
 
     @Test
     fun serverHello_rejectsBadSessionIdAndCompression() {
-        assertFails { parseServerHello(serverHello(sid = ByteArray(33))) }
-        assertFails { parseServerHello(serverHello(compression = 1)) }
+        assertFails { parseServerHello(serverHello(sid = ByteArray(33)), ecdsaOffered = true) }
+        assertFails { parseServerHello(serverHello(compression = 1), ecdsaOffered = true) }
         val truncated = serverHello().copyOf(40)
-        assertFails { parseServerHello(truncated) }
+        assertFails { parseServerHello(truncated, ecdsaOffered = true) }
     }
 
     // --- WebPKI entry point ------------------------------------------------------

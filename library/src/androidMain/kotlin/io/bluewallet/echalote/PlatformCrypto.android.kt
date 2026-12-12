@@ -4,10 +4,13 @@ import java.math.BigInteger
 import java.security.GeneralSecurityException
 import java.security.KeyFactory
 import java.security.KeyPairGenerator
+import java.security.Signature
+import java.security.SignatureException
 import java.security.interfaces.ECPublicKey
 import java.security.spec.ECGenParameterSpec
 import java.security.spec.ECPoint
 import java.security.spec.ECPublicKeySpec
+import java.security.spec.X509EncodedKeySpec
 import javax.crypto.KeyAgreement
 
 internal actual fun platformRsaPublicOp(
@@ -46,3 +49,35 @@ internal actual fun platformP256Ecdh(peerUncompressed: ByteArray): Pair<ByteArra
     } catch (_: GeneralSecurityException) {
         null
     }
+
+/** DER SubjectPublicKeyInfo header (id-ecPublicKey, named curve, BIT STRING) that precedes the uncompressed point. */
+private fun ecSpkiPrefix(curve: EcCurve): ByteArray =
+    hexToBytes(
+        when (curve) {
+            EcCurve.P256 -> "3059301306072a8648ce3d020106082a8648ce3d030107034200"
+            EcCurve.P384 -> "3076301006072a8648ce3d020106052b81040022036200"
+        },
+    )
+
+/** The key goes in as an X.509 SubjectPublicKeyInfo, which KeyFactory("EC") reads on every Android API level. */
+internal actual fun platformEcdsaVerify(
+    curve: EcCurve,
+    point: ByteArray,
+    hashBits: Int,
+    message: ByteArray,
+    signatureDer: ByteArray,
+): Boolean? {
+    val verifier =
+        try {
+            val key = KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(ecSpkiPrefix(curve) + point))
+            Signature.getInstance("SHA${hashBits}withECDSA").apply { initVerify(key) }
+        } catch (_: GeneralSecurityException) {
+            return null
+        }
+    return try {
+        verifier.update(message)
+        verifier.verify(signatureDer)
+    } catch (_: SignatureException) {
+        false // malformed signature encoding
+    }
+}

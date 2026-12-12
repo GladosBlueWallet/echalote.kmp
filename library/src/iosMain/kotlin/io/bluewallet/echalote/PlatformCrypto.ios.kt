@@ -32,6 +32,7 @@ import platform.Security.SecKeyCreateEncryptedData
 import platform.Security.SecKeyCreateRandomKey
 import platform.Security.SecKeyCreateWithData
 import platform.Security.SecKeyRef
+import platform.Security.SecKeyVerifySignature
 import platform.Security.kSecAttrKeyClass
 import platform.Security.kSecAttrKeyClassPublic
 import platform.Security.kSecAttrKeySizeInBits
@@ -39,6 +40,8 @@ import platform.Security.kSecAttrKeyType
 import platform.Security.kSecAttrKeyTypeECSECPrimeRandom
 import platform.Security.kSecAttrKeyTypeRSA
 import platform.Security.kSecKeyAlgorithmECDHKeyExchangeStandard
+import platform.Security.kSecKeyAlgorithmECDSASignatureMessageX962SHA256
+import platform.Security.kSecKeyAlgorithmECDSASignatureMessageX962SHA384
 import platform.Security.kSecKeyAlgorithmRSAEncryptionRaw
 
 /*
@@ -71,7 +74,7 @@ internal actual fun platformRsaPublicOp(
         val key = key(der, attrs)
         val inData = data(input)
         val out = own(withCfError { SecKeyCreateEncryptedData(key, kSecKeyAlgorithmRSAEncryptionRaw, inData, it) })
-        unsignedFixed(cfBytes(out), outLen)
+        unsignedFixed(bytes(out), outLen)
     }
 
 /** Ephemeral P-256 ECDH: SecKeyCreateRandomKey + SecKeyCopyKeyExchangeResult (standard = shared X). */
@@ -91,7 +94,7 @@ internal actual fun platformP256Ecdh(peerUncompressed: ByteArray): Pair<ByteArra
         CFDictionarySetValue(genAttrs, kSecAttrKeySizeInBits, bitsNum)
         val private = own(withCfError { SecKeyCreateRandomKey(genAttrs, it) })
         val public = own(SecKeyCopyPublicKey(private))
-        val ours = cfBytes(own(withCfError { SecKeyCopyExternalRepresentation(public, it) }))
+        val ours = bytes(own(withCfError { SecKeyCopyExternalRepresentation(public, it) }))
         require(isUncompressedP256(ours))
 
         val peerAttrs = dict()
@@ -100,12 +103,41 @@ internal actual fun platformP256Ecdh(peerUncompressed: ByteArray): Pair<ByteArra
         val peer = key(peerUncompressed, peerAttrs)
         val params = dict()
         val secret =
-            cfBytes(
+            bytes(
                 own(withCfError { SecKeyCopyKeyExchangeResult(private, kSecKeyAlgorithmECDHKeyExchangeStandard, peer, params, it) }),
             )
         require(secret.size == 32)
         ours to secret
     }
+
+/**
+ * ECDSA verify with SecKeyVerifySignature. SecKeyCreateWithData takes the X9.63 point (0x04 || X || Y)
+ * directly; the X9.62 "Message" algorithms hash [message] and take the DER signature. A key that cannot be
+ * created yields null; a signature that does not verify (including a malformed one) yields false.
+ */
+@OptIn(ExperimentalForeignApi::class)
+internal actual fun platformEcdsaVerify(
+    curve: EcCurve,
+    point: ByteArray,
+    hashBits: Int,
+    message: ByteArray,
+    signatureDer: ByteArray,
+): Boolean? {
+    val algorithm =
+        when (hashBits) {
+            256 -> kSecKeyAlgorithmECDSASignatureMessageX962SHA256
+            384 -> kSecKeyAlgorithmECDSASignatureMessageX962SHA384
+            else -> return null
+        }
+    return cfOperation {
+        require(point.size == 1 + 2 * curve.bytes && point[0] == 0x04.toByte())
+        val attrs = dict()
+        CFDictionarySetValue(attrs, kSecAttrKeyType, kSecAttrKeyTypeECSECPrimeRandom)
+        CFDictionarySetValue(attrs, kSecAttrKeyClass, kSecAttrKeyClassPublic)
+        val key = key(point, attrs)
+        SecKeyVerifySignature(key, algorithm, data(message), data(signatureDer), null)
+    }
+}
 
 private fun isUncompressedP256(point: ByteArray): Boolean = point.size == 65 && point[0] == 0x04.toByte()
 
@@ -137,6 +169,12 @@ private class CfScope {
 
     fun dict(): CFMutableDictionaryRef = own(CFDictionaryCreateMutable(null, 0, kCFTypeDictionaryKeyCallBacks.ptr, kCFTypeDictionaryValueCallBacks.ptr))
 
+    fun bytes(data: CFDataRef): ByteArray {
+        val len = CFDataGetLength(data).toInt()
+        val ptr = if (len > 0) CFDataGetBytePtr(data) else null
+        return ptr?.readBytes(len) ?: ByteArray(0)
+    }
+
     fun data(bytes: ByteArray): CFDataRef = own(bytes.usePinned { pinned -> CFDataCreate(null, pinned.addressOf(0).reinterpret(), bytes.size.convert()) })
 
     fun key(
@@ -155,13 +193,6 @@ private inline fun <T> withCfError(block: (CPointer<CFErrorRefVar>) -> T?): T? =
         val err = alloc<CFErrorRefVar>()
         block(err.ptr).also { err.value?.let { e -> CFRelease(e) } }
     }
-
-@OptIn(ExperimentalForeignApi::class)
-private fun cfBytes(data: CFDataRef): ByteArray {
-    val len = CFDataGetLength(data).toInt()
-    val ptr = if (len > 0) CFDataGetBytePtr(data) else null
-    return ptr?.readBytes(len) ?: ByteArray(0)
-}
 
 private fun stripLeadingZeros(b: ByteArray): ByteArray {
     var i = 0

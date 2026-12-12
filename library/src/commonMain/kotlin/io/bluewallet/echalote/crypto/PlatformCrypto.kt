@@ -20,6 +20,20 @@ internal expect fun platformRsaPublicOp(
  */
 internal expect fun platformP256Ecdh(peerUncompressed: ByteArray): Pair<ByteArray, ByteArray>?
 
+/**
+ * ECDSA check of [signatureDer] (DER SEQUENCE { r, s }) over [message], hashed with SHA-256 or SHA-384
+ * ([hashBits]), by [point] (uncompressed) on [curve], with the platform provider. True or false for a
+ * completed check; null when the platform has no provider or cannot load the key (callers fail closed).
+ * Only public data is involved, so this need not be constant-time.
+ */
+internal expect fun platformEcdsaVerify(
+    curve: EcCurve,
+    point: ByteArray,
+    hashBits: Int,
+    message: ByteArray,
+    signatureDer: ByteArray,
+): Boolean?
+
 /** Big-endian two's-complement (e.g. java BigInteger.toByteArray) to exactly [len] unsigned bytes. */
 internal fun unsignedFixed(
     raw: ByteArray,

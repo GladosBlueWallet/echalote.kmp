@@ -1,5 +1,20 @@
 package io.bluewallet.echalote
 
+/** The named curves echalote verifies ECDSA signatures on; [bytes] is the field (and coordinate) size. */
+internal enum class EcCurve(
+    val oid: ByteArray,
+    val bytes: Int,
+) {
+    P256(hexToBytes("2a8648ce3d030107"), 32),
+    P384(hexToBytes("2b81040022"), 48),
+}
+
+/** An EC public key: [point] is the uncompressed SEC1 encoding 0x04 || X || Y. */
+internal class EcPublicKey(
+    val curve: EcCurve,
+    val point: ByteArray,
+)
+
 internal class X509Certificate(
     val der: ByteArray,
     val tbsDer: ByteArray,
@@ -10,6 +25,22 @@ internal class X509Certificate(
     val notAfterMillis: Long,
 ) {
     fun rsaPublicKey(): RsaPublicKey = RsaPublicKey.fromPublicKeyDer(Memory(spkiDer))
+
+    /**
+     * The subject key when it is an EC key (id-ecPublicKey), else null. Throws for an EC key on a
+     * curve other than P-256/P-384 or one that is not an uncompressed point.
+     */
+    fun ecPublicKey(): EcPublicKey? {
+        val spki = Der.parse(spkiDer).asSequence()
+        val alg = spki[0].asSequence()
+        if (!equalBytes(alg[0].asOid(), OID_EC_PUBLIC_KEY)) return null
+        require(alg.size == 2) { "EC key without a named curve" }
+        val curveOid = alg[1].asOid()
+        val curve = EcCurve.entries.firstOrNull { equalBytes(it.oid, curveOid) } ?: throw IllegalArgumentException("unsupported EC curve")
+        val point = spki[1].asBitStringBytes()
+        require(point.size == 1 + 2 * curve.bytes && point[0] == 0x04.toByte()) { "EC key is not an uncompressed point" }
+        return EcPublicKey(curve, point)
+    }
 
     fun verifySelfSigned(): Boolean {
         val hash =
@@ -37,6 +68,7 @@ internal class X509Certificate(
         val OID_SHA256_RSA = hexToBytes("2a864886f70d01010b")
         val OID_SHA384_RSA = hexToBytes("2a864886f70d01010c")
         val OID_SHA1_RSA = hexToBytes("2a864886f70d010105")
+        val OID_EC_PUBLIC_KEY = hexToBytes("2a8648ce3d0201")
 
         fun parse(der: ByteArray): X509Certificate {
             val cert = Der.parse(der)

@@ -5,6 +5,7 @@ import java.net.Socket
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
+import kotlin.test.assertFails
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -63,6 +64,44 @@ class TlsCertificateVerificationJvmTest {
             assertFailsWith<TlsCertificateError> { connect(server, "echalote.test", TlsTrust.WebPkiIsolated) }
         }
         assertNotNull(lookupTlsSession("echalote.test"), "a failed isolated handshake must not touch the untagged ticket")
+    }
+
+    @Test
+    fun ecdsaLeaf_handshakesOverTheEcdsaSuite() {
+        setTlsTrustAnchorsForTesting(listOf(caDer, tlsFixture("ecca.der")))
+        TestTlsServer("ecvalid.p12", suite = ECDSA_SUITE).use { server ->
+            val tls = connect(server, "echalote.test")
+            try {
+                val res = runBlocking { httpGetOver(tls, "echalote.test") }
+                assertTrue(res.startsWith("HTTP/1.1 200"), res)
+            } finally {
+                tls.close()
+            }
+        }
+    }
+
+    @Test
+    fun ecdsaLeaf_fromAnUntrustedRoot_isRejected() {
+        TestTlsServer("ecvalid.p12", suite = ECDSA_SUITE).use { server ->
+            assertFailsWith<TlsCertificateError> { connect(server, "echalote.test") }
+        }
+    }
+
+    @Test
+    fun ecdsaOnlyServer_isRefusedOnTheTorLink() {
+        TestTlsServer("ecvalid.p12", suite = ECDSA_SUITE).use { server ->
+            assertFails { connect(server, "echalote.test", TlsTrust.TorLink) }
+        }
+    }
+
+    /** The chain api.btcmedusa.com served (ECDSA P-256 leaf, P-384 intermediates) passes the JDK's own trust store. */
+    @Test
+    fun medusaEcdsaChain_verifiesAgainstTheJdkTrustStore() {
+        setTlsTrustAnchorsForTesting(null)
+        val chain = listOf("leaf", "ye2", "root-ye", "x2-cross").map { readTestFixture("medusa/$it.der") }
+        if (currentEpochMillis() > X509Certificate.parse(chain[0]).notAfterMillis) return // captured leaf expires 2027-02-07
+        runBlocking { verifyWebPkiChain(chain, "api.btcmedusa.com") }
+        assertFailsWith<TlsCertificateError> { runBlocking { verifyWebPkiChain(chain, "other.test") } }
     }
 
     @Test
@@ -257,5 +296,9 @@ class TlsCertificateVerificationJvmTest {
             assertFailsWith<TlsCertificateError> { verifyWebPkiChain(chain, "other.test") }
             assertFailsWith<TlsCertificateError> { verifyWebPkiChain(listOf(tlsFixture("expired.der"), caDer), "echalote.test") }
         }
+    }
+
+    private companion object {
+        const val ECDSA_SUITE = "TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384"
     }
 }
