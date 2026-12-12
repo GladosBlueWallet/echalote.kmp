@@ -1,11 +1,19 @@
 package io.bluewallet.echalote
 
 import kotlinx.coroutines.runBlocking
+import java.io.File
 import java.net.Socket
+import java.security.KeyStore
+import java.security.cert.CertPathValidator
+import java.security.cert.CertificateFactory
+import java.security.cert.PKIXParameters
+import java.util.Date
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
+import kotlin.test.assertFails
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -63,6 +71,47 @@ class TlsCertificateVerificationJvmTest {
             assertFailsWith<TlsCertificateError> { connect(server, "echalote.test", TlsTrust.WebPkiIsolated) }
         }
         assertNotNull(lookupTlsSession("echalote.test"), "a failed isolated handshake must not touch the untagged ticket")
+    }
+
+    @Test
+    fun ecdsaLeaf_handshakesOverTheEcdsaSuite() {
+        setTlsTrustAnchorsForTesting(listOf(caDer, tlsFixture("ecca.der")))
+        TestTlsServer("ecvalid.p12", suite = ECDSA_SUITE).use { server ->
+            val tls = connect(server, "echalote.test")
+            try {
+                val res = runBlocking { httpGetOver(tls, "echalote.test") }
+                assertTrue(res.startsWith("HTTP/1.1 200"), res)
+            } finally {
+                tls.close()
+            }
+        }
+    }
+
+    @Test
+    fun ecdsaLeaf_fromAnUntrustedRoot_isRejected() {
+        TestTlsServer("ecvalid.p12", suite = ECDSA_SUITE).use { server ->
+            assertFailsWith<TlsCertificateError> { connect(server, "echalote.test") }
+        }
+    }
+
+    @Test
+    fun ecdsaOnlyServer_isRefusedOnTheTorLink() {
+        TestTlsServer("ecvalid.p12", suite = ECDSA_SUITE).use { server ->
+            assertFails { connect(server, "echalote.test", TlsTrust.TorLink) }
+        }
+    }
+
+    /** The chain api.btcmedusa.com served (ECDSA P-256 leaf, P-384 intermediates) passes the JDK's own trust store. */
+    @Test
+    fun medusaEcdsaChain_verifiesAgainstTheJdkTrustStore() {
+        setTlsTrustAnchorsForTesting(null)
+        val chain = listOf("leaf", "ye2", "root-ye", "x2-cross").map { readTestFixture("medusa/$it.der") }
+        // The trust manager always checks dates against the clock and offers no way to set one, so the same
+        // PKIX check runs here against the JDK's cacerts with the date pinned inside the captured leaf's
+        // validity (2026-11-09 to 2027-02-07). The test keeps checking the chain after the leaf expires.
+        validateAgainstJdkTrustStore(chain, PINNED_DATE)
+        assertTrue(certificateMatchesHost(chain[0], "api.btcmedusa.com"))
+        assertFalse(certificateMatchesHost(chain[0], "other.test"))
     }
 
     @Test
@@ -257,5 +306,28 @@ class TlsCertificateVerificationJvmTest {
             assertFailsWith<TlsCertificateError> { verifyWebPkiChain(chain, "other.test") }
             assertFailsWith<TlsCertificateError> { verifyWebPkiChain(listOf(tlsFixture("expired.der"), caDer), "echalote.test") }
         }
+    }
+
+    private fun validateAgainstJdkTrustStore(
+        chainDer: List<ByteArray>,
+        date: Date,
+    ) {
+        val factory = CertificateFactory.getInstance("X.509")
+        val chain = chainDer.map { factory.generateCertificate(it.inputStream()) as java.security.cert.X509Certificate }
+        val cacerts = KeyStore.getInstance(KeyStore.getDefaultType())
+        File(System.getProperty("java.home"), "lib/security/cacerts").inputStream().use { cacerts.load(it, null) }
+        val params =
+            PKIXParameters(cacerts).apply {
+                isRevocationEnabled = false
+                this.date = date
+            }
+        CertPathValidator.getInstance("PKIX").validate(factory.generateCertPath(chain.map<java.security.cert.X509Certificate, java.security.cert.Certificate> { it }), params)
+    }
+
+    private companion object {
+        const val ECDSA_SUITE = "TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384"
+
+        /** 2026-12-12 00:00 UTC, inside every certificate's validity in the captured medusa chain. */
+        val PINNED_DATE = Date(1_797_033_600_000L)
     }
 }

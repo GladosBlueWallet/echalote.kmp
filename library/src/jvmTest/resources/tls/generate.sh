@@ -33,3 +33,16 @@ openssl req -x509 -newkey rsa:2048 -nodes -keyout selfsigned.key -subj "/CN=echa
 openssl x509 -in selfsigned.pem -outform DER -out selfsigned.der
 openssl pkcs12 -export -inkey selfsigned.key -in selfsigned.pem -name server -passout "pass:$PASS" -out selfsigned.p12
 rm -f selfsigned.key ca.key *.pem
+
+# EC chain like Let's Encrypt's ECDSA one: P-384 root, P-256 leaf, both signed with ecdsa-with-SHA384.
+# Self-contained (own CA), so it can be regenerated without touching the RSA fixtures above.
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-384 -sha384 -nodes -keyout ecca.key -subj "/CN=Echalote Test EC Root CA" \
+  -not_before "$FAR_START" -not_after "$FAR_END" \
+  -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign,cRLSign" -out ecca.pem
+openssl x509 -in ecca.pem -outform DER -out ecca.der
+openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout ecvalid.key -subj "/CN=ecvalid" -out ecvalid.csr
+printf 'basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:echalote.test\n' > ecvalid.ext
+openssl x509 -req -in ecvalid.csr -CA ecca.pem -CAkey ecca.key -sha384 -set_serial "0x$(openssl rand -hex 8)" \
+  -not_before "$FAR_START" -not_after "$FAR_END" -extfile ecvalid.ext -out ecvalid.pem
+openssl pkcs12 -export -inkey ecvalid.key -in ecvalid.pem -certfile ecca.pem -name server -passout "pass:$PASS" -out ecvalid.p12
+rm -f ecvalid.csr ecvalid.ext ecvalid.key ecca.key ecvalid.pem ecca.pem

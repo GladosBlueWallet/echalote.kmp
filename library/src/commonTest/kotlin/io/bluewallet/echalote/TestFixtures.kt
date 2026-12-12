@@ -14,3 +14,6 @@ internal val RSA_TEST_TIMEOUT = 5.minutes
 
 /** An environment variable of the test process, or null (live tests are gated on these). */
 internal expect fun testEnv(name: String): String?
+
+/** Whether this platform has an ECDSA provider for [platformEcdsaVerify] (false on linuxX64, which fails closed). */
+internal expect val platformHasEcdsa: Boolean

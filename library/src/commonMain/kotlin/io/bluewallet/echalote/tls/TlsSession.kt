@@ -27,6 +27,7 @@ internal data class ParsedServerHello(
     val serverRandom: ByteArray,
     val sessionId: ByteArray,
     val ems: Boolean,
+    val suite: Int,
 )
 
 private val tlsSessions = LinkedHashMap<String, TlsResumption>()
@@ -40,7 +41,11 @@ internal fun parseNewSessionTicket(body: ByteArray): ParsedSessionTicket {
     return ParsedSessionTicket(lifetime, body.copyOfRange(6, 6 + len))
 }
 
-internal fun parseServerHello(body: ByteArray): ParsedServerHello {
+/** [ecdsaOffered]: the ClientHello offered [TLS_ECDHE_ECDSA_AES256_GCM_SHA384] (every trust mode but TorLink). */
+internal fun parseServerHello(
+    body: ByteArray,
+    ecdsaOffered: Boolean,
+): ParsedServerHello {
     require(body.size >= 35) { "short ServerHello" }
     require(body.u16be(0) == 0x0303) { "unsupported TLS version ${body.u16be(0)}" }
     val serverRandom = body.copyOfRange(2, 34)
@@ -53,7 +58,9 @@ internal fun parseServerHello(body: ByteArray): ParsedServerHello {
     require(o + 3 <= body.size) { "short ServerHello suite" }
     val suite = body.u16be(o)
     o += 2
-    require(suite == TLS_ECDHE_RSA_AES256_GCM_SHA384) { "unexpected cipher $suite" }
+    require(suite == TLS_ECDHE_RSA_AES256_GCM_SHA384 || (ecdsaOffered && suite == TLS_ECDHE_ECDSA_AES256_GCM_SHA384)) {
+        "unexpected cipher $suite"
+    }
     require(body.u8(o) == 0) { "unexpected TLS compression" }
     o += 1
     var ems = false
@@ -71,7 +78,7 @@ internal fun parseServerHello(body: ByteArray): ParsedServerHello {
             o += el
         }
     }
-    return ParsedServerHello(serverRandom, sessionId, ems)
+    return ParsedServerHello(serverRandom, sessionId, ems, suite)
 }
 
 internal fun rememberTlsSession(session: TlsResumption) {

@@ -56,6 +56,34 @@ class TlsClientHelloTest {
         assertEquals(other, tlsPumpError(other))
     }
 
+    /** The Tor OR link hello (no host, TorLink) must stay byte-identical: RSA suite only, RSA sig_algs only. */
+    @Test
+    fun torLinkClientHello_isUnchanged() =
+        runTest {
+            assertEquals(TOR_LINK_HELLO_MASKED, firstRecordHex(TlsClientDuplex(trust = TlsTrust.TorLink)))
+        }
+
+    @Test
+    fun webPkiClientHello_offersEcdsaSuiteAndSignatures() =
+        runTest {
+            val webPki = firstRecordHex(TlsClientDuplex("echalote.test"))
+            assertTrue(webPki.contains("0004c030c02c"), webPki) // cipher_suites: C030, C02C
+            assertTrue(webPki.contains("000d000a00080401050104030503"), webPki) // signature_algorithms
+            val isolated = firstRecordHex(TlsClientDuplex("echalote.test", trust = TlsTrust.WebPkiIsolated))
+            assertTrue(isolated.contains("0004c030c02c"), isolated)
+        }
+
+    /** First record the client writes, hex, with the 32-byte client random zeroed. */
+    private suspend fun firstRecordHex(tls: TlsClientDuplex): String {
+        try {
+            val rec = tls.inner.read(16 * 1024)
+            for (i in 11 until 43) rec[i] = 0
+            return rec.joinToString("") { (it.toInt() and 0xff).toString(16).padStart(2, '0') }
+        } finally {
+            tls.close()
+        }
+    }
+
     private fun indexOfBytes(
         haystack: ByteArray,
         needle: ByteArray,
@@ -68,5 +96,12 @@ class TlsClientHelloTest {
             return i
         }
         return -1
+    }
+
+    private companion object {
+        /** Recorded from master 51b796c. */
+        const val TOR_LINK_HELLO_MASKED =
+            "16030300540100005003030000000000000000000000000000000000000000000000000000000000000000000002c030010000" +
+                "25000d0006000404010501000a000400020017000b0002010000170000ff0100010000230000"
     }
 }

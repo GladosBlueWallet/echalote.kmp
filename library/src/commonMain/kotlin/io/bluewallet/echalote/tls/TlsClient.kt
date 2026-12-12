@@ -11,6 +11,9 @@ import kotlinx.coroutines.sync.withLock
 import kotlin.time.TimeSource
 
 internal const val TLS_ECDHE_RSA_AES256_GCM_SHA384 = 0xC030
+
+/** Same PRF, AEAD and key sizes as [TLS_ECDHE_RSA_AES256_GCM_SHA384]; only the server's key type differs. */
+internal const val TLS_ECDHE_ECDSA_AES256_GCM_SHA384 = 0xC02C
 internal const val TLS_HANDSHAKE_TIMEOUT_MS = 20_000L
 private const val TLS_VERSION = 0x0303
 private const val REC_CCS = 20
@@ -32,6 +35,8 @@ private const val ALERT_BAD_CERTIFICATE = 42
 private const val ALERT_ILLEGAL_PARAMETER = 47
 private const val ALERT_DECODE_ERROR = 50
 private const val ALERT_DECRYPT_ERROR = 51
+private const val SIG_RSA = 1
+private const val SIG_ECDSA = 3
 private const val MAX_HANDSHAKE_MESSAGE = 128 * 1024
 
 internal open class TlsAlertError(
@@ -50,7 +55,8 @@ private fun throwTlsAlert(body: ByteArray): Nothing {
 }
 
 /**
- * Userspace TLS 1.2 client: ECDHE_RSA_WITH_AES_256_GCM_SHA384.
+ * Userspace TLS 1.2 client: ECDHE_RSA_WITH_AES_256_GCM_SHA384, plus ECDHE_ECDSA_WITH_AES_256_GCM_SHA384
+ * except on the Tor link ([TlsTrust.TorLink]).
  * With [TlsTrust.WebPki] (default) the server chain is verified by the platform and the
  * host name against the leaf's subjectAltName, both before ClientKeyExchange; [TlsTrust.TorLink] skips PKI and only exposes the
  * leaf certificate DER for Tor CERTS `sign_to_tls`.
@@ -223,7 +229,9 @@ private suspend fun runTlsHandshake(
     val tls = TlsEngine(transport)
     val hs = HandshakeBuf(tls)
     val clientRandom = secureRandom(32)
-    val clientHello = buildClientHello(clientRandom, hostName, cached)
+    // The Tor OR link keeps its hello byte-for-byte (RSA only): relay link certificates are RSA.
+    val ecdsa = trust != TlsTrust.TorLink
+    val clientHello = buildClientHello(clientRandom, hostName, cached, ecdsa)
     hs.transcript = concatBytes(hs.transcript, clientHello)
     tls.writeRecord(REC_HS, clientHello)
     trace("tls", "hello-sent") { "host=$hostName" }
@@ -234,7 +242,7 @@ private suspend fun runTlsHandshake(
         trace("tls", "server-hello") { "host=$hostName" }
         require(helloType == HS_SERVER_HELLO) { "expected ServerHello" }
         hs.transcript = concatBytes(hs.transcript, helloRaw)
-        val hello = parseServerHello(helloBody)
+        val hello = parseServerHello(helloBody, ecdsa)
         val next = hs.nextOrCcs()
         val flow = TlsHandshake(tls, hs, hostName, clientRandom, trust, onClientFinished)
         val resume = cached
@@ -267,6 +275,7 @@ private class FullServerAuth {
     var peerPoint: ByteArray = ByteArray(0)
     var ecdheParams: ByteArray = ByteArray(0)
     var sigHash: Int = 0
+    var sigId: Int = 0
     var signature: ByteArray = ByteArray(0)
     var ticket: ByteArray = ByteArray(0)
     var lifetime: Long = 0L
@@ -385,7 +394,7 @@ private class TlsHandshake(
         val master = sendClientKeyExchange(auth, hello)
         trace("tls", "client-finished-sent") { "host=$hostName" }
         // TLS False Start (RFC 7918): application data may follow our Finished before the
-        // server's arrives. Allowed because the only suite offered is ECDHE + AES-GCM (forward
+        // server's arrives. Allowed because the only suites offered are ECDHE + AES-GCM (forward
         // secret AEAD, so nothing to downgrade), and for WebPKI the chain and the signed ECDHE
         // share were verified above. On the Tor link (TorLink, no PKI) the first bytes are the
         // VERSIONS cell, which holds nothing secret, and the relay is only trusted after CERTS.
@@ -465,9 +474,8 @@ private class TlsHandshake(
         var o = 4 + plen
         auth.sigHash = body.u8(o)
         o += 1
-        val sigId = body.u8(o)
+        auth.sigId = body.u8(o)
         o += 1
-        require(sigId == 1) { "expected RSA signature" }
         val slen = body.u16be(o)
         o += 2
         require(o + slen == body.size) { "ServerKeyExchange signature length mismatch" }
@@ -483,6 +491,10 @@ private class TlsHandshake(
                 rejectServerAuth(ALERT_BAD_CERTIFICATE, TlsCertificateError("TLS: unparseable server certificate: ${e.message}", e))
             }
         val signed = concatBytes(clientRandom, hello.serverRandom, auth.ecdheParams)
+        val ecdsa = hello.suite == TLS_ECDHE_ECDSA_AES256_GCM_SHA384
+        if (auth.sigId != (if (ecdsa) SIG_ECDSA else SIG_RSA)) {
+            rejectServerAuth(ALERT_ILLEGAL_PARAMETER, TlsCertificateError("TLS: signature type ${auth.sigId} does not match cipher suite ${hello.suite}"))
+        }
         val (hash, prefix) =
             try {
                 serverKeyExchangeDigest(auth.sigHash, signed)
@@ -490,9 +502,17 @@ private class TlsHandshake(
                 rejectServerAuth(ALERT_ILLEGAL_PARAMETER, TlsCertificateError("TLS: ${e.message}", e))
             }
         val ok =
-            runCatching { x509.rsaPublicKey().verifyPkcs1v15Digest(prefix, hash, auth.signature) }.getOrElse { e ->
+            runCatching {
+                if (ecdsa) {
+                    // The platform hashes [signed] itself; [hash] only fixes which SHA-2 it uses.
+                    val key = requireNotNull(x509.ecPublicKey()) { "not an EC key" }
+                    platformEcdsaVerify(key.curve, key.point, hash.size * 8, signed, auth.signature)
+                } else {
+                    x509.rsaPublicKey().verifyPkcs1v15Digest(prefix, hash, auth.signature)
+                }
+            }.getOrElse { e ->
                 rejectServerAuth(ALERT_BAD_CERTIFICATE, TlsCertificateError("TLS: unusable server public key: ${e.message}", e))
-            }
+            } ?: rejectServerAuth(ALERT_BAD_CERTIFICATE, TlsCertificateError("TLS: server ECDSA key could not be loaded or ECDSA is unavailable on this platform"))
         if (!ok) rejectServerAuth(ALERT_DECRYPT_ERROR, TlsCertificateError("TLS ServerKeyExchange signature failed"))
     }
 
@@ -710,7 +730,8 @@ private fun handshakeMessage(
 private fun buildClientHello(
     random: ByteArray,
     hostName: String?,
-    resume: TlsResumption? = null,
+    resume: TlsResumption?,
+    ecdsa: Boolean,
 ): ByteArray {
     val sni =
         // RFC 6066 §3: IP literals are not permitted in server_name.
@@ -730,7 +751,9 @@ private fun buildClientHello(
             tlsExt(
                 0x000d,
                 run {
-                    val algs = byteArrayOf(0x04, 0x01, 0x05, 0x01)
+                    // rsa_pkcs1_sha256/384, plus ecdsa_secp256r1_sha256 / ecdsa_secp384r1_sha384 when ECDSA is offered.
+                    val rsa = byteArrayOf(0x04, 0x01, 0x05, 0x01)
+                    val algs = if (ecdsa) rsa + byteArrayOf(0x04, 0x03, 0x05, 0x03) else rsa
                     concatBytes(u16(algs.size), algs)
                 },
             ),
@@ -746,8 +769,9 @@ private fun buildClientHello(
             random,
             byteArrayOf(sid.size.toByte()),
             sid,
-            u16(2),
+            u16(if (ecdsa) 4 else 2),
             u16(TLS_ECDHE_RSA_AES256_GCM_SHA384),
+            if (ecdsa) u16(TLS_ECDHE_ECDSA_AES256_GCM_SHA384) else ByteArray(0),
             byteArrayOf(1, 0),
             u16(exts.size),
             exts,

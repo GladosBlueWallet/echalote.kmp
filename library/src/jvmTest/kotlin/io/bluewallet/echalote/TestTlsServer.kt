@@ -23,6 +23,7 @@ internal class TestTlsServer(
     p12: String,
     /** The first this-many connections are closed right after the handshake, like a keep-alive idle timeout. */
     private val idleCloseFirst: Int = 0,
+    suite: String = "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384",
 ) : Closeable {
     private val accepted =
         java.util.concurrent.atomic
@@ -38,7 +39,7 @@ internal class TestTlsServer(
         val ctx = SSLContext.getInstance("TLSv1.2").apply { init(kmf.keyManagers, null, null) }
         server = ctx.serverSocketFactory.createServerSocket(0, 16, InetAddress.getByName("127.0.0.1")) as SSLServerSocket
         server.enabledProtocols = arrayOf("TLSv1.2")
-        server.enabledCipherSuites = arrayOf("TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384")
+        server.enabledCipherSuites = arrayOf(suite)
         thread(isDaemon = true, name = "test-tls-server") {
             while (!server.isClosed) {
                 val sock = runCatching { server.accept() as SSLSocket }.getOrNull() ?: break
