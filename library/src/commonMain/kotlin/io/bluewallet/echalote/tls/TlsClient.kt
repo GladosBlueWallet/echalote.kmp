@@ -512,7 +512,7 @@ private class TlsHandshake(
                 }
             }.getOrElse { e ->
                 rejectServerAuth(ALERT_BAD_CERTIFICATE, TlsCertificateError("TLS: unusable server public key: ${e.message}", e))
-            } ?: rejectServerAuth(ALERT_BAD_CERTIFICATE, TlsCertificateError("TLS: ECDSA verification is not available on this platform"))
+            } ?: rejectServerAuth(ALERT_BAD_CERTIFICATE, TlsCertificateError("TLS: server ECDSA key could not be loaded or ECDSA is unavailable on this platform"))
         if (!ok) rejectServerAuth(ALERT_DECRYPT_ERROR, TlsCertificateError("TLS ServerKeyExchange signature failed"))
     }
 
